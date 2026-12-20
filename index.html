@@ -1,0 +1,612 @@
+MAYRA_AI/
+├── app/
+│   ├── build.gradle
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── java/com/mayra/ai/MainActivity.java
+│       └── assets/www/index.html
+├── build.gradle
+└── settings.gradle
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MAYRA AI</title>
+<style>
+:root{--bg:#080810;--sec:#121225;--pri:#8B5CF6;--glow:#A855F7;--acc:#38BDF8;--muted:#A1A1AA}
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+html,body{height:100%}
+body{background:radial-gradient(ellipse at top,#1b1140 0%,var(--bg) 60%);color:#fff;display:flex;flex-direction:column}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #2a2350;background:rgba(18,18,37,.7)}
+.logo{font-weight:800;letter-spacing:2px;color:#c4a5ff;text-shadow:0 0 12px var(--glow)}
+#status{font-size:12px;color:#34d399}
+.orbWrap{display:flex;justify-content:center;padding:14px 0 6px}
+.orb{width:100px;height:100px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#e9d5ff,var(--pri) 45%,#2e1065);box-shadow:0 0 30px var(--glow),0 0 70px #5b21b6;animation:breathe 2.4s ease-in-out infinite}
+.orb.listen{animation:pulse .6s ease-in-out infinite alternate;box-shadow:0 0 40px var(--acc),0 0 80px var(--glow)}
+.orb.speak{animation:pulse .25s ease-in-out infinite alternate}
+@keyframes breathe{50%{transform:scale(1.06)}}
+@keyframes pulse{to{transform:scale(1.15)}}
+#chat{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:86%;padding:11px 14px;border-radius:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(18,18,37,.85);border:1px solid #2f2750}
+.u{align-self:flex-end;background:linear-gradient(135deg,#6d28d9,var(--pri));border:none}
+.sys{align-self:center;font-size:12px;color:var(--muted);background:none;border:1px dashed #33305a}
+.quick{display:flex;gap:8px;overflow-x:auto;padding:8px 14px}
+footer{display:flex;gap:8px;padding:10px;background:var(--sec);border-top:1px solid #2a2350}
+input,select{background:#0c0c1c;color:#fff;border:1px solid #3b2d6b;border-radius:10px;padding:10px;font-size:14px;outline:none;min-width:0}
+#inp{flex:1}
+button{background:var(--pri);color:#fff;border:none;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer;white-space:nowrap}
+button.sec{background:#26203f}
+button:active{transform:scale(.97)}
+#mic.on{background:#ef4444}
+details{background:var(--sec);border-top:1px solid #2a2350;padding:10px 14px;font-size:13px}
+details .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+details input{flex:1;min-width:180px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">MAYRA AI</div>
+  <span id="status">● Ready</span>
+</header>
+
+<div class="orbWrap"><div class="orb" id="orb"></div></div>
+
+<main id="chat"></main>
+
+<div class="quick">
+  <button class="sec" onclick="handleInput('time kya hai')">🕒 समय</button>
+  <button class="sec" onclick="handleInput('memory dikhao')">🧠 Memory</button>
+  <button class="sec" onclick="handleInput('speak in hindi')">हिंदी</button>
+  <button class="sec" onclick="handleInput('speak in english')">English</button>
+  <button class="sec" onclick="stopSpeak()">🔇 Stop</button>
+</div>
+
+<footer>
+  <button id="mic" class="sec" onclick="toggleVoice()" title="Voice mode">🎤</button>
+  <input id="inp" placeholder="MAYRA से पूछें या लिखें…" autocomplete="off"
+         onkeydown="if(event.key==='Enter')sendText()">
+  <button onclick="sendText()">Send</button>
+</footer>
+
+<details>
+  <summary>⚙ Settings</summary>
+  <div class="row">
+    <input id="apiKey" type="password" placeholder="Gemini API Key">
+    <select id="model">
+      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+      <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+    </select>
+    <select id="lang">
+      <option value="hi-IN">हिंदी / Hinglish</option>
+      <option value="en-IN">English (India)</option>
+      <option value="en-US">English (US)</option>
+    </select>
+    <button onclick="saveSettings()">Save</button>
+  </div>
+  <p style="color:var(--muted);margin-top:8px">
+    API key सिर्फ़ इसी device पर save होती है। किसी के साथ share न करें।
+  </p>
+</details>
+
+<script>
+const $ = id => document.getElementById(id);
+const K = {
+  key: 'mayra_api_key', model: 'mayra_model', lang: 'mayra_lang',
+  mem: 'mayra_memory', sleep: 'mayra_sleep'
+};
+const isNative = !!window.MayraNative;
+const chat = $('chat'), orb = $('orb'), inp = $('inp');
+
+let voiceOn = false;
+let webRec = null;
+let pendingSpeech = false;
+let sleeping = localStorage.getItem(K.sleep) === '1';
+let hist = [];   // short-term conversation (session only)
+
+const WAKE_RE = /hey\s+mayra|mayra[,\s]+(wake up|jaag)|मायरा.*(जाग|उठ)/i;
+
+const SYSTEM = `तुम्हारा नाम MAYRA AI है। तुम एक private, multilingual, personal AI assistant हो।
+नियम:
+- User की भाषा और script match करो (Hindi, Hinglish, English या कोई और भाषा)। भाषा बदले तो तुम भी बदलो।
+- जवाब छोटे और साफ़ रखो। Voice के लिए 2-4 वाक्य काफ़ी हैं, जब तक user लंबा न माँगे।
+- जो तुम्हें पता नहीं, वह मत बनाओ। Live prices, news या ताज़ा जानकारी पर साफ़ कहो कि तुम्हारे पास इस समय internet search नहीं है।
+- तुम phone पर कॉल, WhatsApp, apps खोलना जैसे काम अभी नहीं कर सकती। कभी मत कहो कि कर दिया।
+- Saved memory का इस्तेमाल सिर्फ़ तभी करो जब वह सवाल से सीधे जुड़ी हो।`;
+
+const getLang = () => localStorage.getItem(K.lang) || 'hi-IN';
+const getMem = () => { try { return JSON.parse(localStorage.getItem(K.mem) || '[]'); } catch { return []; } };
+const setMem = a => localStorage.setItem(K.mem, JSON.stringify(a));
+const memText = () => {
+  const m = getMem();
+  return m.length ? 'User की saved memory:\n' + m.map((x, i) => `${i + 1}. ${x}`).join('\n') : '';
+};
+const isDev = s => /[\u0900-\u097F]/.test(s);
+const ttsLang = s => isDev(s) ? 'hi-IN' : (getLang().startsWith('en') ? getLang() : 'en-IN');
+
+function setStatus(t) { $('status').textContent = '● ' + t; }
+function setOrb(s) { orb.className = 'orb' + (s ? ' ' + s : ''); }
+function addMsg(text, cls) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.textContent = text;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+const sys = t => addMsg(t, 'sys');
+function reply(t) { if (!t) return; addMsg(t, 'a'); speak(t); }
+
+/* ---------- Speech output ---------- */
+function speak(text) {
+  const clean = text.replace(/[*_#`]/g, '').slice(0, 900);
+  if (isNative) {
+    pendingSpeech = true;
+    MayraNative.speak(clean, ttsLang(clean));
+    return;
+  }
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(clean);
+  u.lang = ttsLang(clean);
+  u.onstart = () => setOrb('speak');
+  u.onend = () => setOrb(voiceOn ? 'listen' : '');
+  speechSynthesis.speak(u);
+}
+
+function stopSpeak() {
+  if (isNative) {
+    pendingSpeech = false;
+    MayraNative.stopSpeaking();
+    if (voiceOn) startListen();
+  } else if ('speechSynthesis' in window) {
+    speechSynthesis.cancel();
+  }
+  setOrb(voiceOn ? 'listen' : '');
+}
+
+/* ---------- Voice input ---------- */
+function toggleVoice() {
+  if (voiceOn) stopListen();
+  else { voiceOn = true; startListen(); }
+}
+
+function startListen() {
+  $('mic').classList.add('on');
+  setStatus('Listening');
+  setOrb('listen');
+
+  if (isNative) { MayraNative.startListening(getLang()); return; }
+
+  if (webRec) return; // already running
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    sys('इस browser में voice recognition नहीं है। Chrome इस्तेमाल करें।');
+    stopListen();
+    return;
+  }
+  webRec = new SR();
+  webRec.lang = getLang();
+  webRec.continuous = true;
+  webRec.interimResults = false;
+  webRec.onresult = e => {
+    const r = e.results[e.results.length - 1];
+    if (r.isFinal) {
+      stopSpeak();                       // user बोले तो AI चुप हो जाए (interrupt)
+      handleSpeech(r[0].transcript.trim());
+    }
+  };
+  webRec.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    sys('Mic error: ' + e.error);
+    if (e.error === 'not-allowed') stopListen();
+  };
+  webRec.onend = () => { if (voiceOn && webRec) { try { webRec.start(); } catch {} } };
+  try { webRec.start(); } catch {}
+}
+
+function stopListen() {
+  voiceOn = false;
+  if (webRec) {
+    webRec.onend = null;
+    try { webRec.stop(); } catch {}
+    webRec = null;
+  }
+  if (isNative) MayraNative.stopListening();
+  $('mic').classList.remove('on');
+  setStatus('Ready');
+  setOrb('');
+}
+
+async function handleSpeech(txt) {
+  if (txt) await handleInput(txt, true);
+  // Native mode: mic तभी फिर शुरू होता है जब AI की आवाज़ खत्म हो (onNativeSpeechDone)
+  if (isNative && voiceOn && !pendingSpeech) startListen();
+}
+
+// Android native bridge callbacks
+window.onNativeSpeech = t => handleSpeech(t);
+window.onNativeSpeechDone = () => { pendingSpeech = false; setOrb(''); if (voiceOn) startListen(); };
+window.onNativeError = code => {
+  if (code === 6 || code === 7) {            // timeout / no match: फिर से सुनो
+    if (voiceOn) startListen();
+  } else {
+    sys('Mic error code: ' + code);
+    stopListen();
+  }
+};
+
+/* ---------- Input handling ---------- */
+function sendText() { const v = inp.value; inp.value = ''; handleInput(v); }
+
+async function handleInput(text, fromVoice = false) {
+  const t = (text || '').trim();
+  if (!t) return;
+
+  if (sleeping) {
+    if (WAKE_RE.test(t)) {
+      sleeping = false;
+      localStorage.setItem(K.sleep, '0');
+      addMsg(t, 'u');
+      reply(isDev(t) ? 'जी, मैं सुन रही हूँ।' : 'Yes, I am listening.');
+    } else if (!fromVoice) {
+      addMsg(t, 'u');
+      sys('MAYRA sleep mode में है। "Hey MAYRA" कहकर जगाएँ।');
+    }
+    return;
+  }
+
+  addMsg(t, 'u');
+  const local = runCommand(t);
+  if (local !== null) { reply(local); return; }
+  await askGemini(t);
+}
+
+function runCommand(t) {
+  const s = t.toLowerCase();
+
+  if (/stop listening|listening band|सुनना बंद/.test(s)) {
+    stopListen();
+    return isDev(t) ? 'ठीक है, सुनना बंद कर दिया।' : 'Okay, I have stopped listening.';
+  }
+  if (/start listening|listen to me|सुनो/.test(s)) {
+    if (!voiceOn) toggleVoice();
+    return 'जी, मैं सुन रही हूँ।';
+  }
+  if (/speak in hindi|hindi (mein|me) bol|हिंदी में बोल/.test(s)) {
+    localStorage.setItem(K.lang, 'hi-IN'); $('lang').value = 'hi-IN';
+    return 'अब मैं हिंदी में बोलूँगी।';
+  }
+  if (/speak in english|english (mein|me) bol/.test(s)) {
+    localStorage.setItem(K.lang, 'en-IN'); $('lang').value = 'en-IN';
+    return 'Okay, I will speak English now.';
+  }
+  let m = t.match(/^(?:mayra[,:\s]*)?(?:remember this|yaad rakh(?:o|na)?|याद रख(?:ो|ना)?)[:,\s]+(.+)$/i);
+  if (m) {
+    const a = getMem(); a.push(m[1].trim()); setMem(a);
+    return 'ठीक है, याद रख लिया: ' + m[1].trim();
+  }
+  m = s.match(/(?:forget|bhool|भूल)\D*(\d+)/);
+  if (m) {
+    const a = getMem(), i = +m[1] - 1;
+    if (a[i] === undefined) return 'ऐसी कोई memory नहीं मिली।';
+    const removed = a.splice(i, 1)[0]; setMem(a);
+    return 'भूल गई: ' + removed;
+  }
+  if (/forget this|sab bhool|sab bhul|memory clear|सब भूल|सारी memory/.test(s)) {
+    setMem([]);
+    return 'सारी memory साफ़ कर दी।';
+  }
+  if (/show memory|memory dikha|memory batao|मेमोरी दिखाओ/.test(s)) {
+    const a = getMem();
+    return a.length ? 'Saved memory:\n' + a.map((x, i) => `${i + 1}. ${x}`).join('\n') : 'अभी कोई memory save नहीं है।';
+  }
+  if (/go to sleep|sleep mode|bye mayra|सो जाओ|सो जा/.test(s)) {
+    sleeping = true; localStorage.setItem(K.sleep, '1');
+    return 'Sleep mode चालू। "Hey MAYRA" कहकर जगाएँ।';
+  }
+  if (/^(stop|ruko|chup)\b|^(चुप|रुको)/.test(s)) {
+    stopSpeak();
+    return '';
+  }
+  if (/^(time|date)( kya( hai)?| batao)?\??$|kitne baje|samay kya|time kya|date kya|कितने बजे|समय क्या|तारीख क्या/.test(s)) {
+    const now = new Date();
+    return /date|tarikh|तारीख/.test(s)
+      ? 'आज की तारीख: ' + now.toLocaleDateString('hi-IN')
+      : 'अभी का समय: ' + now.toLocaleTimeString('hi-IN');
+  }
+  if (/who are you|tum kaun|aap kaun|तुम कौन|आप कौन/.test(s)) {
+    return 'मैं MAYRA AI हूँ, तुम्हारी personal AI assistant। बताओ, मैं क्या करूँ?';
+  }
+  return null;
+}
+
+/* ---------- Gemini AI ---------- */
+async function askGemini(text) {
+  const key = (localStorage.getItem(K.key) || '').trim();
+  if (!key) { sys('पहले Settings में Gemini API Key डालकर Save करें।'); return; }
+  const model = localStorage.getItem(K.model) || 'gemini-2.5-flash';
+
+  hist.push({ role: 'user', parts: [{ text }] });
+  const ctx = hist.slice(-12);
+  while (ctx.length && ctx[0].role !== 'user') ctx.shift();
+
+  const pending = addMsg('MAYRA सोच रही है…', 'a');
+  setStatus('Thinking');
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM + '\n' + memText() }] },
+          contents: ctx
+        })
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error?.message || ('HTTP ' + res.status));
+
+    const out = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+    if (!out) throw new Error('मॉडल ने खाली जवाब दिया (safety filter हो सकता है)।');
+
+    hist.push({ role: 'model', parts: [{ text: out }] });
+    pending.textContent = out;
+    setStatus('Ready');
+    speak(out);
+  } catch (e) {
+    hist.pop();
+    pending.remove();
+    sys('त्रुटि: ' + e.message);
+    setStatus('Error');
+  }
+}
+
+/* ---------- Settings ---------- */
+function saveSettings() {
+  localStorage.setItem(K.key, $('apiKey').value.trim());
+  localStorage.setItem(K.model, $('model').value);
+  localStorage.setItem(K.lang, $('lang').value);
+  sys('Settings save हो गईं।');
+}
+
+(function init() {
+  $('apiKey').value = localStorage.getItem(K.key) || '';
+  $('model').value = localStorage.getItem(K.model) || 'gemini-2.5-flash';
+  $('lang').value = getLang();
+  sys('नमस्ते! मैं MAYRA AI हूँ। Settings में Gemini API Key डालकर Save करें, फिर लिखें या 🎤 दबाकर बोलें।');
+  if (sleeping) sys('अभी sleep mode में हूँ।');
+})();
+</script>
+</body>
+</html>
+package com.mayra.ai;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+
+    private static final int REQ_MIC = 101;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private WebView webView;
+    private SpeechRecognizer recognizer;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        webView = new WebView(this);
+        setContentView(webView);
+
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);          // localStorage: memory और settings के लिए
+        s.setAllowFileAccess(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        webView.addJavascriptInterface(new NativeBridge(), "MayraNative");
+        webView.loadUrl("file:///android_asset/www/index.html");
+
+        tts = new TextToSpeech(this, status -> {
+            ttsReady = status == TextToSpeech.SUCCESS;
+            if (ttsReady) {
+                int r = tts.setLanguage(new Locale("hi", "IN"));
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(new Locale("en", "IN"));
+                }
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) {}
+                    @Override public void onDone(String id) { callJs("window.onNativeSpeechDone && window.onNativeSpeechDone()"); }
+                    @Override public void onError(String id) { callJs("window.onNativeSpeechDone && window.onNativeSpeechDone()"); }
+                });
+            }
+        });
+
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (recognizer != null) recognizer.destroy();
+        if (tts != null) { tts.stop(); tts.shutdown(); }
+    }
+
+    /* Called from JavaScript via window.MayraNative */
+    private class NativeBridge {
+        @JavascriptInterface
+        public void startListening(String lang) { ui.post(() -> startNativeListening(lang)); }
+
+        @JavascriptInterface
+        public void stopListening() {
+            ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
+        }
+
+        @JavascriptInterface
+        public void speak(String text, String lang) { ui.post(() -> speakNow(text, lang)); }
+
+        @JavascriptInterface
+        public void stopSpeaking() {
+            ui.post(() -> { if (tts != null) tts.stop(); });
+        }
+    }
+
+    private void startNativeListening(String lang) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            callJs("window.onNativeError && window.onNativeError(9)");
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "इस device पर speech recognition उपलब्ध नहीं है", Toast.LENGTH_LONG).show();
+            callJs("window.onNativeError && window.onNativeError(9)");
+            return;
+        }
+        if (tts != null) tts.stop();   // user बोलना शुरू करे तो AI चुप हो जाए
+
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(listener);
+        } else {
+            recognizer.cancel();
+        }
+
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+        recognizer.startListening(intent);
+    }
+
+    private void speakNow(String text, String lang) {
+        if (!ttsReady) {
+            callJs("window.onNativeSpeechDone && window.onNativeSpeechDone()");
+            return;
+        }
+        tts.setLanguage(Locale.forLanguageTag(lang));
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mayra-" + System.currentTimeMillis());
+    }
+
+    private final RecognitionListener listener = new RecognitionListener() {
+        @Override public void onReadyForSpeech(Bundle params) {}
+        @Override public void onBeginningOfSpeech() {}
+        @Override public void onRmsChanged(float rmsdB) {}
+        @Override public void onBufferReceived(byte[] buffer) {}
+        @Override public void onEndOfSpeech() {}
+        @Override public void onPartialResults(Bundle partialResults) {}
+        @Override public void onEvent(int eventType, Bundle params) {}
+
+        @Override
+        public void onError(int error) {
+            callJs("window.onNativeError && window.onNativeError(" + error + ")");
+        }
+
+        @Override
+        public void onResults(Bundle results) {
+            ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (list != null && !list.isEmpty()) {
+                callJs("window.onNativeSpeech && window.onNativeSpeech(" + JSONObject.quote(list.get(0)) + ")");
+            } else {
+                callJs("window.onNativeError && window.onNativeError(7)");
+            }
+        }
+    };
+
+    private void callJs(String js) {
+        ui.post(() -> webView.evaluateJavascript(js, null));
+    }
+}
+              <?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.mayra.ai">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="MAYRA AI"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+                </manifest>
+                  plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.mayra.ai'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.mayra.ai'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "MAYRA_AI"
+include ':app'
